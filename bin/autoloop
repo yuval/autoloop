@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# autoloop - scaffold an autonomous experiment loop for Claude Code
+#
+# Usage:
+#   autoloop init              Create .autoloop/ in current directory
+#   autoloop status            Show experiment history
+#   autoloop clean             Remove .autoloop/ directory
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+TEMPLATE_DIR="$SCRIPT_DIR/../templates"
+AUTOLOOP_DIR=".autoloop"
+
+cmd_init() {
+    if [ -d "$AUTOLOOP_DIR" ]; then
+        echo "Error: $AUTOLOOP_DIR already exists. Use 'autoloop clean' first."
+        exit 1
+    fi
+
+    mkdir -p "$AUTOLOOP_DIR"
+
+    # Copy templates
+    cp "$TEMPLATE_DIR/task.md" "$AUTOLOOP_DIR/task.md"
+    cp "$TEMPLATE_DIR/run.sh" "$AUTOLOOP_DIR/run.sh"
+    chmod +x "$AUTOLOOP_DIR/run.sh"
+
+    # Create empty scratchpad
+    cat > "$AUTOLOOP_DIR/scratchpad.md" << 'EOF'
+# Scratchpad
+
+Working memory for the autoloop agent. Updated after each iteration.
+EOF
+
+    # Create results TSV with header
+    printf 'iteration\tmetric\tstatus\tdescription\n' > "$AUTOLOOP_DIR/results.tsv"
+
+    # Append autoloop instructions to CLAUDE.md
+    if [ -f "CLAUDE.md" ]; then
+        echo "" >> CLAUDE.md
+        cat "$TEMPLATE_DIR/CLAUDE.md" >> CLAUDE.md
+        echo "Appended autoloop instructions to existing CLAUDE.md"
+    else
+        cp "$TEMPLATE_DIR/CLAUDE.md" CLAUDE.md
+        echo "Created CLAUDE.md with autoloop instructions"
+    fi
+
+    # Create git branch
+    branch_name="autoloop/$(date +%Y%m%d)"
+    if git rev-parse --git-dir > /dev/null 2>&1; then
+        git checkout -b "$branch_name" 2>/dev/null || echo "Branch $branch_name already exists, staying on current branch"
+        echo "On branch: $(git branch --show-current)"
+    fi
+
+    echo ""
+    echo "Initialized autoloop in $AUTOLOOP_DIR/"
+    echo ""
+    echo "Next steps:"
+    echo "  1. Edit $AUTOLOOP_DIR/task.md  - describe your goal, metric, and mutable files"
+    echo "  2. Edit $AUTOLOOP_DIR/run.sh   - implement your evaluation script"
+    echo "  3. Run Claude Code and let it follow the loop in CLAUDE.md"
+}
+
+cmd_status() {
+    if [ ! -f "$AUTOLOOP_DIR/results.tsv" ]; then
+        echo "No autoloop session found. Run 'autoloop init' first."
+        exit 1
+    fi
+
+    total=$(tail -n +2 "$AUTOLOOP_DIR/results.tsv" | wc -l | tr -d ' ')
+    bests=$(tail -n +2 "$AUTOLOOP_DIR/results.tsv" | awk -F'\t' '$3 == "best"' | wc -l | tr -d ' ')
+    discards=$(tail -n +2 "$AUTOLOOP_DIR/results.tsv" | awk -F'\t' '$3 == "discard"' | wc -l | tr -d ' ')
+    crashes=$(tail -n +2 "$AUTOLOOP_DIR/results.tsv" | awk -F'\t' '$3 == "crash"' | wc -l | tr -d ' ')
+
+    echo "Autoloop Status"
+    echo "==============="
+    echo "Total iterations: $total"
+    echo "Improvements:     $bests"
+    echo "Discarded:        $discards"
+    echo "Crashes:          $crashes"
+    echo ""
+
+    if [ "$total" -gt 0 ]; then
+        echo "Recent results:"
+        tail -5 "$AUTOLOOP_DIR/results.tsv" | column -t -s $'\t'
+    fi
+}
+
+cmd_clean() {
+    if [ ! -d "$AUTOLOOP_DIR" ]; then
+        echo "No $AUTOLOOP_DIR directory found."
+        exit 0
+    fi
+
+    read -p "Remove $AUTOLOOP_DIR/ and autoloop section from CLAUDE.md? [y/N] " confirm
+    if [[ "$confirm" =~ ^[Yy]$ ]]; then
+        rm -rf "$AUTOLOOP_DIR"
+        # Remove autoloop section from CLAUDE.md if it exists
+        if [ -f "CLAUDE.md" ]; then
+            sed -i '' '/^# Autoloop: Autonomous Experiment Loop$/,$d' CLAUDE.md 2>/dev/null || true
+            # Remove trailing blank lines
+            sed -i '' -e :a -e '/^\n*$/{$d;N;ba' -e '}' CLAUDE.md 2>/dev/null || true
+            # If CLAUDE.md is now empty, remove it
+            if [ ! -s "CLAUDE.md" ]; then
+                rm CLAUDE.md
+                echo "Removed empty CLAUDE.md"
+            fi
+        fi
+        echo "Cleaned up autoloop files."
+    else
+        echo "Cancelled."
+    fi
+}
+
+case "${1:-}" in
+    init)   cmd_init ;;
+    status) cmd_status ;;
+    clean)  cmd_clean ;;
+    *)
+        echo "Usage: autoloop {init|status|clean}"
+        echo ""
+        echo "Commands:"
+        echo "  init    Create .autoloop/ in current directory"
+        echo "  status  Show experiment history"
+        echo "  clean   Remove autoloop files"
+        exit 1
+        ;;
+esac
